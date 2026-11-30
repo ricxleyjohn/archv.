@@ -81,6 +81,17 @@ main{flex:1;min-height:0;position:relative}
 
 /* viewer */
 .brand .rest{font-weight:300}
+.side{display:flex;flex-direction:column;gap:14px;min-width:0}
+@media (min-width:760px){
+  .sheet{width:min(1180px,100%);display:grid;grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr);gap:22px;align-items:stretch}
+  .frame{aspect-ratio:auto;height:min(80vh,680px);display:flex;align-items:center;justify-content:center}
+  .frame img{height:100%;width:100%;object-fit:contain}
+  .side{min-height:0}
+  .info{padding:4px 4px 0;justify-content:space-between}
+  .note{flex:1;display:flex;flex-direction:column;margin-top:0;min-height:0}
+  #pad{aspect-ratio:auto;flex:1;min-height:180px;height:100%}
+  #noteImg{flex:1;max-height:none;min-height:0}
+}
 .note{margin-top:18px;padding:14px 16px;border-radius:24px;background:var(--bg);box-shadow:var(--in-s,var(--out-s))}
 .noteBar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:36px}
 .noteBar b{margin-right:auto;color:var(--muted);font-size:13px;letter-spacing:.06em;text-transform:uppercase}
@@ -153,6 +164,7 @@ main{flex:1;min-height:0;position:relative}
   <div class="veil" id="veil"></div>
   <div class="sheet">
     <div class="frame" id="frame"><img id="mImg" alt="" draggable="false"></div>
+    <div class="side">
     <div class="info" id="info">
       <div><h2 id="mT"></h2><p id="mS"></p></div>
       <button class="icon" id="rename" aria-label="Rename" title="Rename"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></svg></button>
@@ -179,6 +191,7 @@ main{flex:1;min-height:0;position:relative}
           <button id="padSave" class="primary">Simpan nota</button>
         </div>
       </div>
+    </div>
     </div>
   </div>
 </div>
@@ -555,7 +568,17 @@ $('mT').title='Tap to rename';
 /* ----- handwritten note (Apple Pencil or finger) ----- */
 const pad=$('pad'),pctx=pad.getContext('2d');
 pad.style.cursor='crosshair';
-let drawing=false,lastP=null,penSeen=false;
+let drawing=false,lastP=null,penSeen=false,dirty=false,saveT=null;
+/* save the note: autosave after each stroke, and before closing or switching image */
+function markDirty(){dirty=true;clearTimeout(saveT);saveT=setTimeout(()=>flushNote(),1000)}
+async function flushNote(){
+  if(!dirty||!current||$('noteEdit').hidden)return;
+  clearTimeout(saveT);dirty=false;
+  const it=current,data=pad.toDataURL('image/png');
+  if(data.length>150000){toast('Nota terlalu besar. Tulis lebih ringkas.');dirty=true;return}
+  it.note=data;
+  await saveMeta(it,{note:data});
+}
 function padPoint(e){const r=pad.getBoundingClientRect();return{x:(e.clientX-r.left)*pad.width/r.width,y:(e.clientY-r.top)*pad.height/r.height,p:e.pressure||.5,pen:e.pointerType==='pen'}}
 function clearPad(){pctx.fillStyle='#fff';pctx.fillRect(0,0,pad.width,pad.height);pctx.strokeStyle='#1d2030';pctx.lineCap='round';pctx.lineJoin='round'}
 function openPad(){
@@ -570,7 +593,7 @@ function closePad(){
 }
 $('noteWrite').onclick=openPad;
 $('padCancel').onclick=()=>{closePad();showNote(current)};
-$('padClear').onclick=clearPad;
+$('padClear').onclick=()=>{clearPad();markDirty()};
 pad.addEventListener('pointerdown',e=>{
   if(e.pointerType==='pen')penSeen=true;
   if(penSeen&&e.pointerType!=='pen')return;   // palm rejection: ignore hand once a pencil is used
@@ -588,15 +611,10 @@ pad.addEventListener('pointermove',e=>{
   pctx.lineWidth=q.pen?1.2+q.p*4.2:2.6;pctx.stroke();
   lastP={x:q.x,y:q.y,mx,my};
 });
-const endDraw=()=>{drawing=false};
+const endDraw=()=>{if(drawing)markDirty();drawing=false};
 pad.addEventListener('pointerup',endDraw);pad.addEventListener('pointercancel',endDraw);
 $('padSave').onclick=async()=>{
-  const it=current,data=pad.toDataURL('image/png');
-  // keep the note small enough for Firestore (1 MiB per document in total)
-  if(data.length>150000){toast('Nota terlalu besar. Tulis lebih ringkas.');return}
-  it.note=data;closePad();showNote(it);
-  await saveMeta(it,{note:data});
-  toast('Nota disimpan');
+  dirty=true;await flushNote();closePad();showNote(current);toast('Nota disimpan');
 };
 /* save a rename or note in the right place: cloud, this browser, or samples */
 async function saveMeta(it,patch){
@@ -623,6 +641,7 @@ function openViewer(it,from){
 }
 async function closeViewer(){
   if(closing||$('viewer').hidden)return;closing=true;
+  await flushNote();
   const anims=[];
   if(!calm){
     const r=origin.it===current?origin.rect():null,same=r&&r.width>0;
@@ -634,7 +653,8 @@ async function closeViewer(){
   $('viewer').hidden=true;anims.forEach(a=>a.cancel());$('app').inert=false;closing=false;idle=0;
   if(filter==='Favourites'&&!current.like)render(true);
 }
-function slide(d){
+async function slide(d){
+  await flushNote();
   const set=list.includes(current)?list:items;
   show(set[mod(set.indexOf(current)+d,set.length)]);openPad();
   if(!calm)$('frame').animate([{opacity:0,translate:`${d*70}px 0`,rotate:`${d*2}deg`},{opacity:1,translate:'0 0',rotate:'0deg'}],{duration:600,easing:'cubic-bezier(.2,.9,.25,1.12)'});
