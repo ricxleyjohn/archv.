@@ -105,6 +105,15 @@ main{flex:1;min-height:0;position:relative}
 #noteEmpty{margin:4px 0 0;color:var(--muted);font-size:13px}
 #pad{display:block;width:100%;height:auto;aspect-ratio:3/1;border-radius:14px;background:#fff;touch-action:none;cursor:crosshair}
 .note p.empty[hidden]{display:none}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.tools .grp{display:flex;gap:6px;align-items:center;padding:4px;border-radius:999px;background:var(--bg);box-shadow:var(--in-s,var(--out-s))}
+.tools button{min-height:32px;height:32px;border:0;border-radius:999px;background:transparent;display:grid;place-items:center;padding:0 10px;font-size:12px;cursor:pointer;color:inherit}
+.tools button.nib{width:34px;padding:0}
+.tools button.nib i{display:block;border-radius:3px;background:currentColor}
+.tools button.col{width:24px;height:24px;padding:0;border:2px solid transparent}
+.tools button.on{outline:2px solid var(--accent,#3b4cca);outline-offset:1px}
+.tools button:disabled{opacity:.35;cursor:default}
+#pad{user-select:none;-webkit-user-select:none}
 #viewer{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:calc(16px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
 .veil{position:absolute;inset:0;background:var(--bg);opacity:1}
 .sheet{position:relative;width:min(900px,100%,calc((100vh - 200px)*1.43 + 24px));min-width:0;max-width:100%}
@@ -186,9 +195,29 @@ main{flex:1;min-height:0;position:relative}
       <img id="noteImg" alt="" hidden>
       <p class="empty" id="noteEmpty">Belum ada nota.</p>
       <div id="noteEdit" hidden>
-        <canvas id="pad" width="1200" height="400"></canvas>
+        <div class="tools" id="tools">
+          <div class="grp" id="nibs">
+            <button data-nib="fine" class="nib on" title="Mata halus"><i style="width:2px;height:14px"></i></button>
+            <button data-nib="medium" class="nib" title="Mata sederhana"><i style="width:4px;height:14px"></i></button>
+            <button data-nib="bold" class="nib" title="Mata tebal"><i style="width:7px;height:14px"></i></button>
+            <button data-nib="brush" class="nib" title="Berus"><i style="width:11px;height:14px;border-radius:6px"></i></button>
+          </div>
+          <div class="grp" id="colors">
+            <button data-col="#1d2030" class="col on" style="background:#1d2030" title="Hitam"></button>
+            <button data-col="#3b4cca" class="col" style="background:#3b4cca" title="Biru"></button>
+            <button data-col="#e0457b" class="col" style="background:#e0457b" title="Merah jambu"></button>
+            <button data-col="#1f9d68" class="col" style="background:#1f9d68" title="Hijau"></button>
+            <button data-col="#f0a202" class="col" style="background:#f0a202" title="Kuning"></button>
+            <button data-col="#8a5a2b" class="col" style="background:#8a5a2b" title="Coklat"></button>
+          </div>
+          <div class="grp">
+            <button id="eraser" class="tool" title="Pemadam">Pemadam</button>
+            <button id="undo" class="tool" title="Buat asal">Undo</button>
+          </div>
+        </div>
+        <canvas id="pad"></canvas>
         <div class="noteBar">
-          <button id="padClear">Padam</button>
+          <button id="padClear">Padam semua</button>
           <span class="sp"></span>
           <button id="padCancel">Batal</button>
           <button id="padSave" class="primary">Simpan nota</button>
@@ -568,27 +597,55 @@ function renameCurrent(){
 $('rename').onclick=renameCurrent;
 $('mT').onclick=renameCurrent;
 $('mT').title='Tap to rename';
-/* ----- handwritten note (Apple Pencil or finger) ----- */
+/* ----- handwritten note: Apple Pencil (pressure, tilt, palm rejection), colours, eraser, undo ----- */
 const pad=$('pad'),pctx=pad.getContext('2d');
-pad.style.cursor='crosshair';
-let drawing=false,lastP=null,penSeen=false,dirty=false,saveT=null;
-/* save the note: autosave after each stroke, and before closing or switching image */
+const NIBS={fine:{w:1.8,p:.5},medium:{w:3.4,p:.7},bold:{w:6,p:.9},brush:{w:9,p:1.3}};
+const tool={nib:'fine',col:'#1d2030',eraser:false};
+let drawing=false,lastP=null,penSeen=false,dirty=false,saveT=null,undoStack=[];
+const MAX_NOTE=300000;
+/* autosave after each stroke, and before closing or switching image */
 function markDirty(){dirty=true;clearTimeout(saveT);saveT=setTimeout(()=>flushNote(),1000)}
 async function flushNote(){
   if(!dirty||!current||$('noteEdit').hidden)return;
   clearTimeout(saveT);dirty=false;
   const it=current,data=pad.toDataURL('image/png');
-  if(data.length>150000){toast('Nota terlalu besar. Tulis lebih ringkas.');dirty=true;return}
+  if(data.length>MAX_NOTE){toast('Nota terlalu besar. Kurangkan tulisan.');dirty=true;return}
   it.note=data;
   await saveMeta(it,{note:data});
 }
-function padPoint(e){const r=pad.getBoundingClientRect();return{x:(e.clientX-r.left)*pad.width/r.width,y:(e.clientY-r.top)*pad.height/r.height,p:e.pressure||.5,pen:e.pointerType==='pen'}}
-function clearPad(){pctx.fillStyle='#fff';pctx.fillRect(0,0,pad.width,pad.height);pctx.strokeStyle='#1d2030';pctx.lineCap='round';pctx.lineJoin='round'}
+function sizePad(){
+  const r=pad.getBoundingClientRect(),dpr=Math.min(2,devicePixelRatio||1);
+  pad.width=Math.max(600,Math.round((r.width||600)*dpr));
+  pad.height=Math.max(300,Math.round((r.height||400)*dpr));
+}
+function padPoint(e){const r=pad.getBoundingClientRect();return{x:(e.clientX-r.left)*pad.width/r.width,y:(e.clientY-r.top)*pad.height/r.height,p:e.pressure>0?e.pressure:null,pen:e.pointerType==='pen',tilt:Math.hypot(e.tiltX||0,e.tiltY||0)}}
+function strokeWidth(q){
+  const n=NIBS[tool.nib],k=pad.width/900;          // scale with canvas resolution
+  if(tool.eraser)return 26*k;
+  if(q.pen&&q.p!==null)return n.w*k*(.3+q.p*n.p*1.6)*(1-Math.min(.25,q.tilt/180));
+  return n.w*k;
+}
+function setStyle(){
+  pctx.lineCap='round';pctx.lineJoin='round';
+  pctx.globalCompositeOperation=tool.eraser?'destination-out':'source-over';
+  pctx.strokeStyle=tool.col;pctx.fillStyle=tool.col;
+}
+function clearPad(){pctx.clearRect(0,0,pad.width,pad.height)}
+function snapshot(){
+  undoStack.push(pctx.getImageData(0,0,pad.width,pad.height));
+  if(undoStack.length>40)undoStack.shift();
+  $('undo').disabled=false;
+}
+function undo(){
+  if(!undoStack.length)return;
+  pctx.putImageData(undoStack.pop(),0,0);
+  $('undo').disabled=!undoStack.length;markDirty();
+}
 function openPad(){
-  clearPad();
   const it=current;
   $('note').classList.add('editing');$('noteEdit').hidden=false;$('noteWrite').hidden=true;$('noteImg').hidden=true;$('noteEmpty').hidden=true;
-  if(it.note){const im=new Image();im.onload=()=>pctx.drawImage(im,0,0,pad.width,pad.height);im.src=it.note}
+  sizePad();clearPad();undoStack=[];$('undo').disabled=true;setStyle();
+  if(it.note){const im=new Image();im.onload=()=>{pctx.drawImage(im,0,0,pad.width,pad.height)};im.src=it.note}
 }
 function closePad(){
   if(!$('noteEdit'))return;
@@ -596,26 +653,41 @@ function closePad(){
 }
 $('noteWrite').onclick=openPad;
 $('padCancel').onclick=()=>{closePad();showNote(current)};
-$('padClear').onclick=()=>{clearPad();markDirty()};
+$('padClear').onclick=()=>{snapshot();clearPad();markDirty()};
+$('undo').onclick=undo;
+$('eraser').onclick=()=>{tool.eraser=!tool.eraser;$('eraser').classList.toggle('on',tool.eraser);setStyle()};
+$('nibs').onclick=e=>{const b=e.target.closest('[data-nib]');if(!b)return;tool.nib=b.dataset.nib;tool.eraser=false;$('eraser').classList.remove('on');[...$('nibs').children].forEach(x=>x.classList.toggle('on',x===b));setStyle()};
+$('colors').onclick=e=>{const b=e.target.closest('[data-col]');if(!b)return;tool.col=b.dataset.col;tool.eraser=false;$('eraser').classList.remove('on');[...$('colors').children].forEach(x=>x.classList.toggle('on',x===b));setStyle()};
+function drawSeg(a,b,w){
+  pctx.lineWidth=w;pctx.beginPath();pctx.moveTo(a.x,a.y);pctx.lineTo(b.x,b.y);pctx.stroke();
+}
+function dot(q,w){pctx.beginPath();pctx.arc(q.x,q.y,w/2,0,Math.PI*2);pctx.fill()}
 pad.addEventListener('pointerdown',e=>{
   if(e.pointerType==='pen')penSeen=true;
-  if(penSeen&&e.pointerType!=='pen')return;   // palm rejection: ignore hand once a pencil is used
-  e.preventDefault();drawing=true;pad.setPointerCapture(e.pointerId);
-  lastP=padPoint(e);
+  if(penSeen&&e.pointerType!=='pen')return;     // palm rejection: once a pencil is used, touches are ignored
+  e.preventDefault();pad.setPointerCapture(e.pointerId);
+  snapshot();setStyle();drawing=true;
+  const q=padPoint(e),w=strokeWidth(q);
+  lastP={x:q.x,y:q.y,w,mx:q.x,my:q.y};dot(q,w);
 });
 pad.addEventListener('pointermove',e=>{
   if(!drawing)return;
   if(penSeen&&e.pointerType!=='pen')return;
-  const q=padPoint(e);
-  // smooth ink: draw a curve through midpoints, width follows pencil pressure
-  const mx=(lastP.x+q.x)/2,my=(lastP.y+q.y)/2;
-  pctx.beginPath();pctx.moveTo(lastP.mx??lastP.x,lastP.my??lastP.y);
-  pctx.quadraticCurveTo(lastP.x,lastP.y,mx,my);
-  pctx.lineWidth=q.pen?1.2+q.p*4.2:2.6;pctx.stroke();
-  lastP={x:q.x,y:q.y,mx,my};
+  // use every sub-sample the pencil reports (smoother, more accurate)
+  const list=(e.getCoalescedEvents&&e.getCoalescedEvents().length)?e.getCoalescedEvents():[e];
+  for(const ev of list){
+    const q=padPoint(ev),w=strokeWidth(q);
+    // quadratic curve through midpoints gives a smooth line
+    const mx=(lastP.x+q.x)/2,my=(lastP.y+q.y)/2;
+    pctx.lineWidth=(lastP.w+w)/2;pctx.beginPath();
+    pctx.moveTo(lastP.mx,lastP.my);
+    pctx.quadraticCurveTo(lastP.x,lastP.y,mx,my);pctx.stroke();
+    lastP={x:q.x,y:q.y,w,mx,my};
+  }
 });
-const endDraw=()=>{if(drawing)markDirty();drawing=false};
+const endDraw=()=>{if(drawing){drawing=false;markDirty()}};
 pad.addEventListener('pointerup',endDraw);pad.addEventListener('pointercancel',endDraw);
+pad.addEventListener('contextmenu',e=>e.preventDefault());
 $('padSave').onclick=async()=>{
   dirty=true;await flushNote();closePad();showNote(current);toast('Nota disimpan');
 };
