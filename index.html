@@ -194,7 +194,35 @@ const dbp=new Promise((ok,no)=>{const r=indexedDB.open('softform',1);r.onupgrade
 dbp.catch(()=>{});
 async function dbDo(mode,fn){const db=await dbp;return new Promise((ok,no)=>{const t=db.transaction('photos',mode),r=fn(t.objectStore('photos'));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error)})}
 const record=i=>({id:i.id,title:i.title,blob:i.blob,added:i.added});
-const fromRecord=r=>({...r,cat:'Yours',src:URL.createObjectURL(r.blob),like:false});
+const fromRecord=r=>({...r,cat:'Yours',src:r.data||URL.createObjectURL(r.blob),like:false});
+
+/* ---------- shared cloud storage (Firebase Firestore) ----------
+   Fill FIREBASE_CONFIG with the config from your Firebase project.
+   While it still says ISI, the gallery falls back to per-browser storage. */
+const FIREBASE_CONFIG={apiKey:'AIzaSyB1DEgPApsmhNNd_ruMi9HhN-FkfEqPaaI',authDomain:'memories-29075.firebaseapp.com',projectId:'memories-29075',storageBucket:'memories-29075.firebasestorage.app',messagingSenderId:'550778054293',appId:'1:550778054293:web:b461dafd478e0d69f89d9c'};
+const MAX_DATA=900000; // characters per image (Firestore document limit is 1 MiB)
+const cloudReady=(async()=>{
+  if(FIREBASE_CONFIG.projectId==='ISI')return null;
+  const {initializeApp}=await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js');
+  const {getFirestore,collection,doc,setDoc,deleteDoc,onSnapshot,query,orderBy}=await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js');
+  const db=getFirestore(initializeApp(FIREBASE_CONFIG));
+  return {col:collection(db,'photos'),doc,setDoc,deleteDoc,onSnapshot,query,orderBy};
+})().catch(e=>{console.warn('Firebase unavailable, using local storage',e);return null});
+function toDataURL(blob){return new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>no(r.error);r.readAsDataURL(blob)})}
+async function saveItem(it){
+  const c=await cloudReady;
+  if(c){
+    const data=it.data||await toDataURL(it.blob);
+    if(data.length>MAX_DATA)throw Error('TOO_BIG');
+    it.data=data;it.src=data;
+    await c.setDoc(c.doc(c.col,it.id),{title:it.title,added:it.added,data});
+    return;
+  }
+  return dbDo('readwrite',s=>s.put(record(it)));
+}
+function deleteItem(it){
+  cloudReady.then(c=>c?c.deleteDoc(c.doc(c.col,it.id)):dbDo('readwrite',s=>s.delete(it.id))).catch(()=>toast("Couldn't delete the saved copy. It may return after a reload."));
+}
 
 /* ---------- state ---------- */
 let filter='All',view='spiral',list=items.slice(),cards=[];
@@ -534,16 +562,17 @@ async function shrink(file){   // keeps saved files small
 }
 async function addFiles(files){
   const picked=[...files];if(!picked.length)return;
-  const added=[];let failed=0,unsaved=0;
+  const added=[];let failed=0,unsaved=0,big=0;
   for(const [k,f] of picked.entries()){
     let blob;try{blob=await shrink(f)}catch(e){failed++;continue}
     const it=fromRecord({id:'u:'+Date.now()+'-'+k+Math.random().toString(36).slice(2,6),title:f.name.replace(/\.[^.]+$/,''),blob,added:Date.now()+k});
-    try{await dbDo('readwrite',s=>s.put(record(it)))}catch(e){unsaved++}
+    try{await saveItem(it)}catch(e){if(e.message==='TOO_BIG'){big++;continue}unsaved++}
     added.push(it);
   }
-  if(!added.length){toast("Couldn't open that file. Try a JPG, PNG or WebP image.");return}
+  if(!added.length){toast(big?'Image is too large even after shrinking. Try a smaller picture.':"Couldn't open that file. Try a JPG, PNG or WebP image.");return}
   items.unshift(...added);filter='All';buildFilters();render();
-  toast(unsaved?"Added, but this browser couldn't save it. It will be gone after a reload."
+  toast(unsaved?"Added, but couldn't save it. It may be gone after a reload."
+    :big?`Added ${added.length}. ${big} skipped (too large).`
     :failed?`Added ${added.length}. ${failed} couldn't be opened (try JPG or PNG).`
     :`Added ${added.length} image${added.length>1?'s':''}`);
 }
@@ -551,13 +580,13 @@ async function removeItem(it){
   const at=items.indexOf(it);if(at<0)return;
   items.splice(at,1);
   if(it.sample){removed.push(it.id);store.set('softform-removed',removed)}
-  else dbDo('readwrite',s=>s.delete(it.id)).catch(()=>toast("Couldn't delete the saved copy. It may return after a reload."));
+  else deleteItem(it);
   if(filter!=='All'&&filter!=='Favourites'&&!items.some(i=>i.cat===filter))filter='All';
   buildFilters();render(true);
   toast('Image deleted','Undo',()=>{
     items.splice(Math.min(at,items.length),0,it);
     if(it.sample){removed=removed.filter(x=>x!==it.id);store.set('softform-removed',removed)}
-    else dbDo('readwrite',s=>s.put(record(it))).catch(()=>{});
+    else saveItem(it).catch(()=>{});
     buildFilters();render(true);
   });
 }
@@ -582,11 +611,27 @@ try{if(!gl)throw Error('no webgl2');initGL()}catch(e){console.warn(e);$('vSpiral
 canvas.addEventListener('webglcontextlost',e=>e.preventDefault());
 canvas.addEventListener('webglcontextrestored',()=>{items.forEach(i=>{i.tex=null;i.loading=false});initGL();items.forEach(texture)});
 buildFilters();size();render();playIcon();requestAnimationFrame(tick);
-dbDo('readonly',s=>s.getAll()).then(rows=>{
-  if(!rows.length)return;
-  items.unshift(...rows.sort((a,b)=>b.added-a.added).map(fromRecord));
-  applyLikes();buildFilters();render();
-}).catch(()=>{});
+cloudReady.then(c=>{
+  if(c){
+    // live: every device gets the same list whenever anyone adds or deletes
+    let first=true,count=0;
+    c.onSnapshot(c.query(c.col,c.orderBy('added','desc')),snap=>{
+      const old=new Map(items.filter(i=>!i.sample).map(i=>[i.id,i]));
+      const rows=snap.docs.map(d=>old.get(d.id)||fromRecord({id:d.id,...d.data()}));
+      if(!first&&rows.length>count)toast('New image added');
+      first=false;count=rows.length;
+      items.splice(0,items.length,...items.filter(i=>i.sample),...rows);
+      if(filter!=='All'&&filter!=='Favourites'&&!items.some(i=>i.cat===filter))filter='All';
+      applyLikes();buildFilters();render(true);
+    },e=>console.warn('Live sync stopped',e));
+    return;
+  }
+  dbDo('readonly',s=>s.getAll()).then(rows=>{
+    if(!rows.length)return;
+    items.unshift(...rows.sort((a,b)=>b.added-a.added).map(fromRecord));
+    applyLikes();buildFilters();render();
+  }).catch(()=>{});
+});
 </script>
 
 </body></html>
