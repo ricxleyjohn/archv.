@@ -105,14 +105,14 @@ main{flex:1;min-height:0;position:relative}
 #noteEmpty{margin:4px 0 0;color:var(--muted);font-size:13px}
 #pad{display:block;width:100%;height:auto;aspect-ratio:3/1;border-radius:14px;background:#fff;touch-action:none;cursor:crosshair}
 .note p.empty[hidden]{display:none}
-.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
-.tools .grp{display:flex;gap:6px;align-items:center;padding:4px;border-radius:999px;background:var(--bg);box-shadow:var(--in-s,var(--out-s))}
-.tools button{min-height:32px;height:32px;border:0;border-radius:999px;background:transparent;display:grid;place-items:center;padding:0 10px;font-size:12px;cursor:pointer;color:inherit}
-.tools button.nib{width:34px;padding:0}
-.tools button.nib i{display:block;border-radius:3px;background:currentColor}
-.tools button.col{width:24px;height:24px;padding:0;border:2px solid transparent}
-.tools button.on{outline:2px solid var(--accent,#3b4cca);outline-offset:1px}
-.tools button:disabled{opacity:.35;cursor:default}
+.penTools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.penTools .grp{display:flex;gap:6px;align-items:center;padding:4px;border-radius:999px;background:var(--bg);box-shadow:var(--in-s,var(--out-s))}
+.penTools button{min-height:32px;height:32px;border:0;border-radius:999px;background:transparent;display:grid;place-items:center;padding:0 10px;font-size:12px;cursor:pointer;color:inherit}
+.penTools button.nib{width:34px;padding:0}
+.penTools button.nib i{display:block;border-radius:3px;background:currentColor}
+.penTools button.col{width:24px;height:24px;padding:0;border:2px solid transparent}
+.penTools button.on{outline:2px solid var(--accent,#3b4cca);outline-offset:1px}
+.penTools button:disabled{opacity:.35;cursor:default}
 #pad{user-select:none;-webkit-user-select:none}
 #viewer{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:calc(16px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
 .veil{position:absolute;inset:0;background:var(--bg);opacity:1}
@@ -195,7 +195,7 @@ main{flex:1;min-height:0;position:relative}
       <img id="noteImg" alt="" hidden>
       <p class="empty" id="noteEmpty">Belum ada nota.</p>
       <div id="noteEdit" hidden>
-        <div class="tools" id="tools">
+        <div class="penTools" id="penTools">
           <div class="grp" id="nibs">
             <button data-nib="fine" class="nib on" title="Mata halus"><i style="width:2px;height:14px"></i></button>
             <button data-nib="medium" class="nib" title="Mata sederhana"><i style="width:4px;height:14px"></i></button>
@@ -618,13 +618,7 @@ function sizePad(){
   pad.width=Math.max(600,Math.round((r.width||600)*dpr));
   pad.height=Math.max(300,Math.round((r.height||400)*dpr));
 }
-function padPoint(e){const r=pad.getBoundingClientRect();return{x:(e.clientX-r.left)*pad.width/r.width,y:(e.clientY-r.top)*pad.height/r.height,p:e.pressure>0?e.pressure:null,pen:e.pointerType==='pen',tilt:Math.hypot(e.tiltX||0,e.tiltY||0)}}
-function strokeWidth(q){
-  const n=NIBS[tool.nib],k=pad.width/900;          // scale with canvas resolution
-  if(tool.eraser)return 26*k;
-  if(q.pen&&q.p!==null)return n.w*k*(.3+q.p*n.p*1.6)*(1-Math.min(.25,q.tilt/180));
-  return n.w*k;
-}
+function padPoint(e){const r=pad.getBoundingClientRect();return{x:(e.clientX-r.left)*pad.width/r.width,y:(e.clientY-r.top)*pad.height/r.height,p:(e.pointerType==='pen'&&e.pressure>0)?e.pressure:null,pen:e.pointerType==='pen'}}
 function setStyle(){
   pctx.lineCap='round';pctx.lineJoin='round';
   pctx.globalCompositeOperation=tool.eraser?'destination-out':'source-over';
@@ -658,31 +652,59 @@ $('undo').onclick=undo;
 $('eraser').onclick=()=>{tool.eraser=!tool.eraser;$('eraser').classList.toggle('on',tool.eraser);setStyle()};
 $('nibs').onclick=e=>{const b=e.target.closest('[data-nib]');if(!b)return;tool.nib=b.dataset.nib;tool.eraser=false;$('eraser').classList.remove('on');[...$('nibs').children].forEach(x=>x.classList.toggle('on',x===b));setStyle()};
 $('colors').onclick=e=>{const b=e.target.closest('[data-col]');if(!b)return;tool.col=b.dataset.col;tool.eraser=false;$('eraser').classList.remove('on');[...$('colors').children].forEach(x=>x.classList.toggle('on',x===b));setStyle()};
-function drawSeg(a,b,w){
-  pctx.lineWidth=w;pctx.beginPath();pctx.moveTo(a.x,a.y);pctx.lineTo(b.x,b.y);pctx.stroke();
+let lastPenT=0,activeType=null;
+/* round tip all round: every point is a filled circle, so the nib has no flat side and no direction */
+function radiusFor(q){
+  const n=NIBS[tool.nib],k=pad.width/900;
+  if(tool.eraser)return 13*k;
+  let r=n.w/2*k;
+  if(q.pen&&q.p!==null)r*=.55+q.p*n.p*.9;      // harder press = thicker, softer = thinner
+  return Math.max(.6*k,r);
 }
-function dot(q,w){pctx.beginPath();pctx.arc(q.x,q.y,w/2,0,Math.PI*2);pctx.fill()}
+function stamp(x,y,r){pctx.beginPath();pctx.arc(x,y,r,0,Math.PI*2);pctx.fill()}
+function strokeTo(from,to){
+  const d=Math.hypot(to.x-from.x,to.y-from.y);
+  const step=Math.max(.6,Math.min(from.r,to.r)*.3);
+  const n=Math.max(1,Math.ceil(d/step));
+  for(let i=1;i<=n;i++){
+    const t=i/n;
+    stamp(from.x+(to.x-from.x)*t,from.y+(to.y-from.y)*t,from.r+(to.r-from.r)*t);
+  }
+}
+/* palm rejection: a pencil always wins. Touches are ignored while a pencil is near,
+   and any touch with a large contact area (the side of the hand) is ignored. */
+function isPalm(e){
+  if(e.pointerType==='pen'||e.pointerType==='mouse')return false;
+  if(Date.now()-lastPenT<3000)return true;
+  if((e.width||0)>24||(e.height||0)>24)return true;
+  return false;
+}
+function cancelStroke(){
+  if(drawing&&activeType!=='pen'){
+    drawing=false;if(undoStack.length)pctx.putImageData(undoStack.pop(),0,0);
+    $('undo').disabled=!undoStack.length;
+  }
+}
+pad.addEventListener('pointerover',e=>{if(e.pointerType==='pen')lastPenT=Date.now()});
 pad.addEventListener('pointerdown',e=>{
-  if(e.pointerType==='pen')penSeen=true;
-  if(penSeen&&e.pointerType!=='pen')return;     // palm rejection: once a pencil is used, touches are ignored
-  e.preventDefault();pad.setPointerCapture(e.pointerId);
-  snapshot();setStyle();drawing=true;
-  const q=padPoint(e),w=strokeWidth(q);
-  lastP={x:q.x,y:q.y,w,mx:q.x,my:q.y};dot(q,w);
+  if(e.pointerType==='pen'){lastPenT=Date.now();penSeen=true;cancelStroke()}
+  if(isPalm(e))return;
+  e.preventDefault();
+  try{pad.setPointerCapture(e.pointerId)}catch(_){}
+  snapshot();setStyle();drawing=true;activeType=e.pointerType;
+  const q=padPoint(e),r=radiusFor(q);
+  stamp(q.x,q.y,r);
+  lastP={x:q.x,y:q.y,r};
 });
 pad.addEventListener('pointermove',e=>{
-  if(!drawing)return;
-  if(penSeen&&e.pointerType!=='pen')return;
-  // use every sub-sample the pencil reports (smoother, more accurate)
+  if(e.pointerType==='pen')lastPenT=Date.now();
+  if(!drawing||e.pointerId===undefined)return;
+  if(isPalm(e)&&activeType!=='pen'){cancelStroke();return}
   const list=(e.getCoalescedEvents&&e.getCoalescedEvents().length)?e.getCoalescedEvents():[e];
   for(const ev of list){
-    const q=padPoint(ev),w=strokeWidth(q);
-    // quadratic curve through midpoints gives a smooth line
-    const mx=(lastP.x+q.x)/2,my=(lastP.y+q.y)/2;
-    pctx.lineWidth=(lastP.w+w)/2;pctx.beginPath();
-    pctx.moveTo(lastP.mx,lastP.my);
-    pctx.quadraticCurveTo(lastP.x,lastP.y,mx,my);pctx.stroke();
-    lastP={x:q.x,y:q.y,w,mx,my};
+    const q=padPoint(ev);q.r=radiusFor(q);
+    strokeTo(lastP,{x:q.x,y:q.y,r:q.r});
+    lastP={x:q.x,y:q.y,r:q.r};
   }
 });
 const endDraw=()=>{if(drawing){drawing=false;markDirty()}};
